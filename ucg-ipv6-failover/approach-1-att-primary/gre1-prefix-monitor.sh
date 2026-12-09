@@ -32,6 +32,7 @@ U5GBACKUP_LL="fe80::c0a8:1eda" # U5GBackup link-local on gre1
 CONF=/etc/radvd.conf
 FAILOVER_STATE=/run/gre1-monitor-failover
 STATE_FILE=/run/gre1-monitor-prefix
+DEPRECATE_VALID_LFT=7200        # fallback valid_lft when the current one is 'forever'
 
 # --- Helper: get current GUA on gre1 ---
 # Uses valid_lft (not preferred_lft) since we deprecate the gre1 GUA
@@ -196,14 +197,30 @@ reconcile() {
 
 # --- Ensure GUA is deprecated (preferred_lft 0) ---
 # RA can re-add the address with preferred_lft forever; fix it every poll.
+# valid_lft must stay finite. `ip -6 addr change ... preferred_lft 0` with no
+# valid_lft argument defaults valid_lft to forever, which makes the address
+# permanent — and the kernel never refreshes or expires a permanent address
+# from RAs (RFC 4862 5.5.3 rule e leaves an infinite stored lifetime alone).
+# A GUA from a dead prefix then survives indefinitely, radvd keeps advertising
+# that prefix to clients, and every health check still passes while the path is
+# black-holed. Keeping the RA's own valid_lft means the GUA disappears within
+# one RA valid lifetime of the upstream RAs stopping.
 ensure_deprecated() {
     local GUA="$1"
-    local CURRENT_PLFT
-    CURRENT_PLFT=$(ip -6 addr show dev gre1 scope global 2>/dev/null \
-        | grep "$GUA" -A1 | awk '/preferred_lft/{print $4}')
-    if [ "$CURRENT_PLFT" != "0sec" ]; then
-        ip -6 addr change "$GUA/64" dev gre1 preferred_lft 0 2>/dev/null
-    fi
+    local LFTS CURRENT_VLFT CURRENT_PLFT VLFT
+    LFTS=$(ip -6 addr show dev gre1 scope global 2>/dev/null \
+        | grep "$GUA" -A1 | awk '/valid_lft/{print $2" "$4; exit}')
+    CURRENT_VLFT=${LFTS% *}
+    CURRENT_PLFT=${LFTS#* }
+
+    # Already deprecated with a finite lifetime — nothing to do (no netlink churn)
+    [ "$CURRENT_PLFT" = "0sec" ] && [ "$CURRENT_VLFT" != "forever" ] && return
+
+    VLFT=${CURRENT_VLFT%sec}
+    case "$VLFT" in
+        ''|*[!0-9]*) VLFT=$DEPRECATE_VALID_LFT ;;
+    esac
+    ip -6 addr change "$GUA/64" dev gre1 preferred_lft 0 valid_lft "$VLFT" 2>/dev/null
 }
 
 # --- Ensure SNAT rule matches current GUA ---

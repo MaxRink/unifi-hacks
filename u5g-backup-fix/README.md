@@ -1,6 +1,6 @@
 # UniFi 5G Backup: IPv6 Fix
 
-Fixes three firmware bugs in the UniFi 5G Backup (U5G-US) that prevent IPv6
+Fixes four firmware bugs in the UniFi 5G Backup (U5G-US) that prevent IPv6
 from working in failover mode.
 
 ## The Problem
@@ -20,7 +20,15 @@ in the firmware does the following:
 3. **Adds a blackhole route** in table 3 that silently drops all IPv6 traffic
    forwarded via the GRE tunnel from the parent gateway.
 
-The fix is a small idempotent shell script that corrects all three issues.
+4. **Firmware 1.5.7 and later disable Router Advertisements on `gre1`
+   altogether.** The generated odhcpd config carries `option ra 'disabled'`
+   and the cellular /64 is offered to the parent gateway over DHCPv6 IA_PD
+   (`option ui_force_ia_pd`) instead. A gateway that learns the prefix by
+   SLAAC gets nothing: no RA ever arrives, so it never sees a prefix rotation
+   and keeps advertising a dead /64 to its own clients. This fails silently —
+   the stale prefix stays configured everywhere and nothing reports an error.
+
+The fix is a small idempotent shell script that corrects all four issues.
 It runs every minute via SSH from the parent UCG so it reapplies automatically
 after every U5GBackup reboot or cellular reconnect.
 
@@ -164,6 +172,19 @@ You should see:
 - No blackhole routes in table 3
 - `odhcpd` running
 
+Check that RA is enabled (firmware 1.5.7+ ships it disabled) and that an RA
+actually goes out with a Prefix Information Option:
+
+```bash
+# On the U5GBackup — must read 'server', not 'disabled'
+grep "option ra" /etc/config/dhcp
+
+# On the parent gateway — solicit one RA and inspect it
+rdisc6 -1 gre1
+```
+
+The RA must list the cellular `/64` with "Autonomous address conf.: Yes".
+
 On the UCG, you should see `gre1` autoconfigure a SLAAC GUA:
 
 ```bash
@@ -190,6 +211,10 @@ ip -6 addr show dev gre1 | grep 'scope global'
 - The fix is idempotent — running it when nothing needs fixing is a no-op
 - The cellular IPv6 prefix rotates on every U5GBackup reconnect; the script
   handles this automatically by re-deriving the prefix each run
+- The firmware regenerates `/etc/config/dhcp` and restarts `odhcpd` on every
+  cellular reconnect, which is why the RA fix has to be reapplied every minute
+  rather than set once. odhcpd sends an RA burst when it starts, so the parent
+  gateway picks up a rotated prefix within about a minute of the reconnect
 - `/etc/persistent/` on the U5GBackup is committed with `cfgmtd -w -p /etc/`
   automatically by the firmware — no extra step needed
 - The `/etc/ipv6-policy-routes/` directory on the UCG survives firmware upgrades
@@ -197,9 +222,9 @@ ip -6 addr show dev gre1 | grep 'scope global'
 
 ## What Ubiquiti Needs to Fix
 
-This entire workaround exists because of three bugs in a single firmware script:
+This entire workaround exists because of four bugs in a single firmware script:
 `activate_mbb_network_inet_interface.sh` on the U5G Backup. The fixes are
-trivial — two lines changed and one line commented out. Once Ubiquiti ships
+trivial — three lines changed and one line commented out. Once Ubiquiti ships
 these changes, this script becomes unnecessary.
 
 **Bug 1: Wrong address type assigned to `gre1` in failover mode**
@@ -236,7 +261,24 @@ routing loops in primary internet mode but must not be added in failover mode:
 # ip -6 route add table 3 blackhole $ipv6_ui_prefix metric 100500
 ```
 
-These three changes are the complete fix. Everything else — `odhcpd`, the
+**Bug 4: Router Advertisements disabled on `gre1` (firmware 1.5.7+)**
+
+The odhcpd section the script generates for `gre1` sets `option ra 'disabled'`
+and relies on DHCPv6 IA_PD (`option ui_force_ia_pd`) to pass the cellular /64
+to the parent gateway. SLAAC is the documented way for a router to learn a
+prefix on a point-to-point link, and it is what the gateway side of this
+workaround uses, so RA must stay on in failover mode:
+
+```sh
+# Change this:
+option ra 'disabled'
+# To this (in the failover block):
+option ra 'server'
+```
+
+Keeping the IA_PD offer as well is fine — the two are complementary.
+
+These four changes are the complete fix. Everything else — `odhcpd`, the
 routing tables, the policy rules — is already correctly configured by the
 firmware. The parent gateway (UCG) also needs a minor update to accept RAs
 on `gre1` and add a fallback IPv6 default route via the tunnel, but that

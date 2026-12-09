@@ -4,11 +4,14 @@
 # Deploys to: /etc/persistent/patch-u5g-ipv6.sh on the U5GBackup
 # Triggered:  Every minute via SSH from the parent UCG (see README.md)
 #
-# Fixes three firmware bugs:
+# Fixes four firmware bugs:
 #   1. activate_ipv6() assigns /128 to gre1 instead of /64 — odhcpd finds no
 #      prefix to advertise and sends RAs without PIO (no SLAAC possible)
 #   2. GRE interface lacks IFF_MULTICAST — odhcpd refuses to advertise on it
 #   3. Blackhole route drops all IPv6 forwarded via gre1
+#   4. Firmware 1.5.7+ generates the gre1 odhcpd section with
+#      "option ra 'disabled'" — no RA at all, so the parent gateway can never
+#      learn the cellular prefix by SLAAC
 #
 # This script is fully idempotent — safe to run every minute, only acts when
 # something needs fixing.
@@ -55,7 +58,32 @@ if ! ip -6 route show table 3 | grep -q "${PREFIX}.*dev gre1"; then
     ip -6 route add table 3 "${PREFIX}/64" dev gre1 metric 100499 2>/dev/null
 fi
 
-# Ensure odhcpd is running (it may have exited if gre1 wasn't ready at boot)
+# Fix 4: Re-enable RA advertisement on gre1.
+# Firmware 1.5.7+ writes "option ra 'disabled'" into the gre1 odhcpd section
+# and hands the cellular /64 to the parent gateway over DHCPv6 IA_PD instead
+# (option ui_force_ia_pd). A gateway that learns the prefix by SLAAC then never
+# sees a prefix rotation and keeps advertising a dead /64 to its clients.
+# The firmware regenerates this config on every cellular reconnect, so it has
+# to be rewritten here on every run.
+if grep -q "option ra 'disabled'" /etc/config/dhcp 2>/dev/null; then
+    sed -i "s/option ra 'disabled'/option ra 'server'/" /etc/config/dhcp
+    # Restart odhcpd so it re-reads the config, following the firmware's own
+    # shutdown sequence (PID file written by activate_mbb_network_inet_interface.sh)
+    ODHCPD_PID=$(cat /var/run/mbb-odhcpd.pid 2>/dev/null)
+    if [ -n "$ODHCPD_PID" ] && \
+       [ "$(realpath /proc/$ODHCPD_PID/exe 2>/dev/null)" = "/usr/sbin/odhcpd" ]; then
+        kill "$ODHCPD_PID" 2>/dev/null
+        i=0
+        while [ "$(realpath /proc/$ODHCPD_PID/exe 2>/dev/null)" = "/usr/sbin/odhcpd" ]; do
+            [ $i -ge 5 ] && { kill -9 "$ODHCPD_PID" 2>/dev/null; break; }
+            i=$((i + 1))
+            sleep 1
+        done
+    fi
+fi
+# Ensure odhcpd is running (it may have exited if gre1 wasn't ready at boot,
+# or have just been stopped by Fix 4)
 if ! pgrep odhcpd >/dev/null; then
     /usr/sbin/odhcpd >/dev/null 2>&1 </dev/null &
+    echo $! > /var/run/mbb-odhcpd.pid
 fi

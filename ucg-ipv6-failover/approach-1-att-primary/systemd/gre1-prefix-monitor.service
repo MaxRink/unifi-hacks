@@ -9,6 +9,10 @@ Type=simple
 ExecStart=/etc/ipv6-policy-routes/gre1-prefix-monitor.sh
 Restart=always
 RestartSec=5
+# The script runs its ip-monitor and poll loops as detached subshells. Without
+# this, a restart leaves them running against stale code and they keep
+# rewriting radvd.conf.
+KillMode=control-group
 
 [Install]
 WantedBy=multi-user.target
