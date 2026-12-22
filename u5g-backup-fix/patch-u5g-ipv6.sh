@@ -50,10 +50,11 @@ PREFIX=${PREFIX%/64}
 ip link show gre1 >/dev/null 2>&1 || exit 0
 
 # Exact match helpers. A substring match would accept a /128 host route or a
-# different prefix that merely shares the first hextets.
+# different prefix that merely shares the first hextets. The address on gre1
+# carries the ISATAP ::fffe host suffix, so match the prefix itself plus a /64.
 prefix_addr() {
     ip -6 addr show gre1 2>/dev/null \
-        | awk -v p="${PREFIX}/64" '$1 == "inet6" && index($2, p) == 1 { found = 1 } END { exit !found }'
+        | awk -v p="${PREFIX}" '$1 == "inet6" && index($2, p) == 1 && $2 ~ /\/64$/ { found = 1 } END { exit !found }'
 }
 route_blackhole() {
     ip -6 route show table 3 2>/dev/null \

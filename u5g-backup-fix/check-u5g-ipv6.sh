@@ -47,9 +47,11 @@ else
     fail "gre1" "interface missing"
 fi
 
+# Exact prefix match plus a /64 suffix guard: gre1 carries an ISATAP ::fffe
+# host suffix, so the assigned address is "${PREFIX}fffe/64", not "${PREFIX}/64".
 prefix_addr() {
     ip -6 addr show gre1 2>/dev/null \
-        | awk -v p="${PREFIX}/64" '$1 == "inet6" && index($2, p) == 1 { found = 1 } END { exit !found }'
+        | awk -v p="${PREFIX}" '$1 == "inet6" && index($2, p) == 1 && $2 ~ /\/64$/ { found = 1 } END { exit !found }'
 }
 route_blackhole() {
     ip -6 route show table 3 2>/dev/null \
