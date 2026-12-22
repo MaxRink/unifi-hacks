@@ -41,7 +41,8 @@ fix this patch:
 - detects `mbb.mode` and only applies the failover fix when it is explicitly
   `failover`; if `/tmp/system.cfg` is missing or unreadable it refuses to
   touch addresses, routes or DHCP;
-- derives the /64 from `uiwwand-ctl get-ipv6-settings` (`ipv6-ui-prefix`)
+- derives the /64 from `uiwwand-ctl` (`{"method":"get-ipv6-settings"}`, field
+  `ipv6-ui-prefix`)
   instead of splitting a possibly compressed address;
 - matches the full /64 address and route destinations instead of substrings;
 - probes the CLAT IPv4 path as a warning only (`clat_enabled=false` is a
@@ -189,7 +190,9 @@ ssh -i /etc/ipv6-policy-routes/u5g-backup-key root@<U5GBACKUP_IP> \
 
 The script exits 0 only when the mode is `failover`, the /64 is on `gre1`,
 multicast is set, the blackhole is gone, the return route exists, `odhcpd` is
-running, RA mode is `server` on 1.5.5, and the CLAT probe succeeds.
+running and RA mode is `server` on 1.5.5. A failed CLAT probe is reported as a
+warning (the profile flag is not runtime state) and does not change the exit
+code.
 
 For the raw state:
 

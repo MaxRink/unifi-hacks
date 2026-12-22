@@ -21,7 +21,8 @@
 # Firmware 1.5.5 writes "option ra 'disabled'" for the MBB LAN. In that
 # version the patch must also re-enable RAs, otherwise odhcpd has no PIO to
 # advertise even after the /64 address is added. The firmware may rewrite the
-# file on every data call, so the block below is intentionally idempotent.
+# file on every data call, so the RA rewrite below (bug 4) is intentionally
+# idempotent.
 # The patch is for failover mode only; primary_internet uses ui_force_ia_pd and
 # usb_nat has a different data path. Require an explicit failover value: if the
 # config is missing or unreadable, do not touch addresses, routes or DHCP.
