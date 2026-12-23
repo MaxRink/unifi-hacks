@@ -32,6 +32,27 @@ The fix is a small idempotent shell script that corrects all four issues.
 It runs every minute via SSH from the parent UCG so it reapplies automatically
 after every U5GBackup reboot or cellular reconnect.
 
+## Firmware 1.5.5 note
+
+Firmware `1.5.5.20093` and later also generate `/etc/config/dhcp` with
+`option ra 'disabled'` for the MBB LAN (see bug 4 below). On top of the RA
+fix this patch:
+
+- detects `mbb.mode` and only applies the failover fix when it is explicitly
+  `failover`; if `/tmp/system.cfg` is missing or unreadable it refuses to
+  touch addresses, routes or DHCP;
+- derives the /64 from `uiwwand-ctl` (`{"method":"get-ipv6-settings"}`, field
+  `ipv6-ui-prefix`)
+  instead of splitting a possibly compressed address;
+- matches the full /64 address and route destinations instead of substrings;
+- probes the CLAT IPv4 path as a warning only (`clat_enabled=false` is a
+  profile flag, not runtime state).
+
+Use `check-u5g-ipv6.sh` for a read-only diagnosis before and after the patch.
+It checks mode, the /64 address, multicast, the table-3 blackhole and return
+route, `odhcpd`, RA mode and the CLAT probe, and exits non-zero if an IPv6
+check fails.
+
 ## Prerequisites
 
 - UniFi 5G Backup (U5G-US) adopted in failover mode on a UCG
@@ -79,12 +100,19 @@ Copy `patch-u5g-ipv6.sh` to the U5GBackup's persistent storage:
 
 ```bash
 scp -i /etc/ipv6-policy-routes/u5g-backup-key \
-    -O patch-u5g-ipv6.sh \
-    root@<U5GBACKUP_IP>:/etc/persistent/patch-u5g-ipv6.sh
+    -O patch-u5g-ipv6.sh check-u5g-ipv6.sh \
+    root@<U5GBACKUP_IP>:/etc/persistent/
 ```
 
 > **Note:** The `-O` flag forces legacy SCP protocol, required for U5GBackup
 > compatibility.
+
+Make both scripts executable:
+
+```bash
+ssh -i /etc/ipv6-policy-routes/u5g-backup-key root@<U5GBACKUP_IP> \
+    "chmod +x /etc/persistent/patch-u5g-ipv6.sh /etc/persistent/check-u5g-ipv6.sh"
+```
 
 The `/etc/persistent/` directory survives reboots and firmware upgrades on
 the U5GBackup.
@@ -156,6 +184,19 @@ systemctl enable restore-u5g-crontab.service
 After a minute, check that the fix has been applied on the U5GBackup:
 
 ```bash
+ssh -i /etc/ipv6-policy-routes/u5g-backup-key root@<U5GBACKUP_IP> \
+    /etc/persistent/check-u5g-ipv6.sh
+```
+
+The script exits 0 only when the mode is `failover`, the /64 is on `gre1`,
+multicast is set, the blackhole is gone, the return route exists, `odhcpd` is
+running and RA mode is `server` on 1.5.5. A failed CLAT probe is reported as a
+warning (the profile flag is not runtime state) and does not change the exit
+code.
+
+For the raw state:
+
+```bash
 ssh -i /etc/ipv6-policy-routes/u5g-backup-key root@<U5GBACKUP_IP> "
     echo '=== gre1 addresses ==='
     ip -6 addr show dev gre1
@@ -195,7 +236,8 @@ ip -6 addr show dev gre1 | grep 'scope global'
 
 ```
 /etc/persistent/
-└── patch-u5g-ipv6.sh          ← on U5GBackup, survives reboots
+├── patch-u5g-ipv6.sh          ← on U5GBackup, survives reboots
+└── check-u5g-ipv6.sh          ← read-only diagnosis on U5GBackup
 
 /etc/ipv6-policy-routes/       ← on UCG, survives firmware upgrades
 ├── u5g-backup-key             ← SSH private key (UCG → U5GBackup)
